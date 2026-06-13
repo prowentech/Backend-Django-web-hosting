@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Django Deployment Guide</title>
+<style>
+body {
+    font-family: Arial, sans-serif;
+    max-width: 1100px;
+    margin: 40px auto;
+    padding: 20px;
+    line-height: 1.7;
+    background:#f5f7fb;
+}
+.container {
+    background:white;
+    padding:40px;
+    border-radius:12px;
+    box-shadow:0 2px 12px rgba(0,0,0,.08);
+}
+h1 {
+    border-bottom:3px solid #ddd;
+    padding-bottom:10px;
+}
+pre {
+    background:#f4f4f4;
+    padding:12px;
+    overflow:auto;
+    border-radius:8px;
+}
+.content {
+    white-space: pre-wrap;
+}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Securely Deploy a Django App With Gunicorn, Nginx & HTTPS</h1>
+<div class="content">Securely Deploy a Django App With Gunicorn, Nginx, &amp; HTTPS
+--------------------------------	
+Setting Up a Cloud Virtual Machine (VM)
+First, you’ll need to launch and set up a virtual machine (VM) on which the web application will run. You should familiarize yourself with at least one infrastructure as a service (IaaS) cloud service provider to provision a VM. This section will walk you through the process at a high level but won’t cover every step in detail.
+
+Using a VM to serve a web app is an example of IaaS, where you have full control over the server software. Other options besides IaaS do exist:
+
+A serverless architecture allows you to compose the Django app only and let a separate framework or cloud provider handle the infrastructure side.
+A containerized approach allows multiple apps to run independently on the same host operating system.
+For this tutorial, though, you’ll use the tried-and-true route of serving Nginx and Django directly on IaaS.
+
+The Django project and everything else involved in this tutorial sit on a t2.micro Amazon EC2 instance running Ubuntu Server 20.04.
+
+One important component of VM setup is inbound security rules. These are fine-grained rules that control the inbound traffic to your instance. Create the following inbound security rules for initial development, which you’ll modify in production:
+
+Reference	Type	Protocol	Port Range	Source
+1	Custom	TCP	8000	my-laptop-ip-address/32
+2	Custom	All	All	security-group-id
+3	SSH	TCP	22	my-laptop-ip-address/32
+Now you’ll walk through these one at a time:
+
+Rule 1 allows TCP over port 8000 from your personal computer’s IPv4 address, allowing you to send requests to your Django app when you serve it in development over port 8000.
+Rule 2 allows inbound traffic from network interfaces and instances that are assigned to the same security group, using the security group ID as the source. This is a rule included in the default AWS security group that you should tie to your instance.
+Rule 3 allows you to access your VM via SSH from your personal computer.
+You’ll also want to add an outbound rule to allow outbound traffic to do things such as install packages:
+
+Type	Protocol	Port Range	Source
+Custom	All	All	0.0.0.0/0
+
+
+Launch EC2 Instance
+Create Ubuntu EC2 instance
+Configure Security Group:
+22 (SSH)
+80 (HTTP)
+443 (HTTPS)
+Connect via SSH.
+2. Install Python &amp; Create Virtual Environment
+sudo apt update
+sudo apt install python3-pip python3-venv nginx -y
+
+python3 -m venv venv
+source venv/bin/activate
+
+
+Upload Django Project
+git clone &lt;repo&gt;
+
+or upload project files.
+
+Install dependencies:
+
+pip install -r requirements.txt
+
+4. Configure Django
+
+Production settings:
+
+DEBUG = False
+
+ALLOWED_HOSTS = [
+    "mobile.prowentech.com"
+]
+
+Run:
+
+python manage.py migrate
+
+5. Install Gunicorn
+pip install gunicorn
+
+Test:
+
+gunicorn myproject.wsgi:application --bind 0.0.0.0:8000
+
+Verify:
+
+curl http://localhost:8000
+
+
+
+
+Linking to a Domain
+In this section, you’ll walk through how to purchase, set up, and link a domain name to your existing application.
+
+From the homepage, start searching for a domain name that suits your budget. You’ll find that prices can vary drastically with both the top-level domain (TLD) and hostname.
+Purchase the domain when you’re happy with a choice.
+
+
+you have your domain, you’ll want to turn on WithheldForPrivacy protection, formally called WhoisGuard. This will mask your personal information when someone runs a whois search on your domain. Here’s how to do this:
+
+Select Account → Domain List.
+Select Manage next to your domain.
+Enable WithheldForPrivacy protection.
+Next, it’s time to set up the DNS record table for your site. Each DNS record will become a row in a database that tells a browser what underlying IP address a fully qualified domain name (FQDN) points to. In this case, we want supersecure.codes to route to 50.19.125.152, the public IPv4 address at which the VM can be reached:
+
+Select Account → Domain List.
+Select Manage next to your domain.
+Select Advanced DNS.
+Under Host Records, add two A Records for your domain.
+Add the A Records as follows, replacing 50.19.125.152 with your instance’s public IPv4 address:
+
+Type	Host	Value	TTL
+A Record	@	50.19.125.152	Automatic
+A Record	www	50.19.125.152	Automatic
+An A record allows you to associate a domain name or subdomain with the IPv4 address of the web server where you serve your application. Above, the Value field should use the public IPv4 address of your VM instance.
+
+You can see that there are two variations for the Host field:
+
+Using @ points to the root domain, supersecure.codes in this case.
+Using www means that www.supersecure.codes will point to the same place as just supersecure.codes. The www is technically a subdomain that can send users to the same place as the shorter supersecure.codes.
+
+
+Next, you need to do some level of configuration. The cool thing about a Gunicorn config file is that it just needs to be valid Python code, with variable names corresponding to arguments. You can store multiple Gunicorn configuration files within a project subdirectory:
+
+$ cd ~/django-gunicorn-nginx
+$ mkdir -pv config/gunicorn/
+mkdir: created directory 'config'
+mkdir: created directory 'config/gunicorn/'
+
+
+Next, open a development configuration file, config/gunicorn/dev.py, and add the following:
+
+"""Gunicorn *development* config file"""
+
+# Django WSGI application path in pattern MODULE_NAME:VARIABLE_NAME
+wsgi_app = "project.wsgi:application"
+# The granularity of Error log outputs
+loglevel = "debug"
+# The number of worker processes for handling requests
+workers = 2
+# The socket to bind
+bind = "0.0.0.0:8000"
+# Restart workers when code changes (development only!)
+reload = True
+# Write access and error info to /var/log
+accesslog = errorlog = "/var/log/gunicorn/dev.log"
+# Redirect stdout/stderr to log file
+capture_output = True
+# PID file so you can easily fetch process ID
+pidfile = "/var/run/gunicorn/dev.pid"
+# Daemonize the Gunicorn process (detach &amp; enter background)
+daemon = True
+
+
+Before starting Gunicorn, you should halt the runserver process. Use jobs to find it and kill to stop it:
+
+$ jobs -l
+[1]+ 26374 Running                 nohup python manage.py runserver &amp;
+$ kill 26374
+[1]+  Done                    nohup python manage.py runserver
+Next, make sure that log and PID directories exist for the values set in the Gunicorn configuration file above:
+
+$ sudo mkdir -pv /var/{log,run}/gunicorn/
+mkdir: created directory '/var/log/gunicorn/'
+mkdir: created directory '/var/run/gunicorn/'
+$ sudo chown -cR ubuntu:ubuntu /var/{log,run}/gunicorn/
+changed ownership of '/var/log/gunicorn/' from root:root to ubuntu:ubuntu
+changed ownership of '/var/run/gunicorn/' from root:root to ubuntu:ubuntu
+With these commands, you’ve ensured that the necessary PID and log directories exist for Gunicorn and that they are writable by the ubuntu user.
+
+With that out of the way, you can start Gunicorn using the -c flag to point to a configuration file from your project root:
+
+$ pwd
+/home/ubuntu/django-gunicorn-nginx
+$ source .DJANGO_SECRET_KEY
+$ gunicorn -c config/gunicorn/dev.py
+This runs gunicorn in the background with the development configuration file dev.py that you specified above. Just as before, you can now monitor the output file to see the output logged by Gunicorn:
+
+$ tail -f /var/log/gunicorn/dev.log
+[2021-09-27 01:29:50 +0000] [49457] [INFO] Starting gunicorn 20.1.0
+[2021-09-27 01:29:50 +0000] [49457] [DEBUG] Arbiter booted
+[2021-09-27 01:29:50 +0000] [49457] [INFO] Listening at: http://0.0.0.0:8000 (49457)
+[2021-09-27 01:29:50 +0000] [49457] [INFO] Using worker: sync
+[2021-09-27 01:29:50 +0000] [49459] [INFO] Booting worker with pid: 49459
+[2021-09-27 01:29:50 +0000] [49460] [INFO] Booting worker with pid: 49460
+[2021-09-27 01:29:50 +0000] [49457] [DEBUG] 2 workers
+
+
+
+Incorporating Nginx
+At this point, you’ve swapped out Django’s runserver command in favor of gunicorn as the application server. There’s one more player to add to the request chain: a web server like Nginx.
+
+Hold up—you’ve already added Gunicorn! Why do you need to add something new into the picture? The reason for this is that Nginx and Gunicorn are two different things, and they coexist and work as a team.
+
+Nginx defines itself as a high-performance web server and a reverse proxy server. It’s worth breaking this down because it helps explain Nginx’s relation to Gunicorn and Django.
+
+Firstly, Nginx is a web server in that it can serve files to a web user or client. Files are literal documents: HTML, CSS, PNG, PDF—you name it. In the old days, before the advent of frameworks such as Django, it was common for a website to function essentially as a direct view into a file system. In the URL path, slashes represented directories on a limited part of the server’s file system that you could request to view.
+
+Note the subtle difference in terminology:
+
+Django is a web framework. It lets you build the core web application that powers the actual content on the site. It handles HTML rendering, authentication, administration, and backend logic.
+
+Gunicorn is an application server. It translates HTTP requests into something Python can understand. Gunicorn implements the Web Server Gateway Interface (WSGI), which is a standard interface between web server software and web applications.
+
+Nginx is a web server. It’s the public handler, more formally called the reverse proxy, for incoming requests and scales to thousands of simultaneous connections.
+
+Part of Nginx’s role as a web server is that it can more efficiently serve static files. This means that, for requests for static content such as images, you can cut out the middleman that is Django and have Nginx render the files directly. We’ll get to this important step later in the tutorial.
+
+Nginx is also a reverse proxy server in that it stands in between the outside world and your Gunicorn/Django application. In the same way that you might use a proxy to make outbound requests, you can use a proxy such as Nginx to receive them:
+
+Finalized configuration of Nginx and Gunicorn
+Image: Real Python
+To get started using Nginx, install it and verify its version:
+
+$ sudo apt-get install -y 'nginx=1.18.*'
+$ nginx -v  # Display version info
+nginx version: nginx/1.18.0 (Ubuntu)
+
+
+
+
+Now, start the nginx service and confirm that its status is running:
+
+$ sudo systemctl start nginx
+$ sudo systemctl status nginx
+● nginx.service - A high performance web server and a reverse proxy server
+   Loaded: loaded (/lib/systemd/system/nginx.service; enabled; ...
+   Active: active (running) since Mon 2021-09-27 01:37:04 UTC; 2min 49s ago
+...
+
+
+Now you can make a request to a familiar-looking URL:
+
+&lt;Your URL&gt;
+
+7. Point Domain to EC2
+
+Create DNS record:
+
+mobile.prowentech.com
+      ↓
+EC2 Public IP
+
+Verify:
+
+nslookup mobile.prowentech.com
+
+8. Configure Nginx Reverse Proxy
+
+server_tokens               off;
+access_log                  /var/log/nginx/mobile.access.log;
+error_log                   /var/log/nginx/mobile.error.log;
+
+server {
+  server_name               mobile.prowentech.com;
+  listen                    80;
+  return                    307 https://$host$request_uri;
+}
+
+server {
+  server_name               mobile.prowentech.com;
+
+  location / {
+    proxy_pass              http://localhost:8000;
+    proxy_set_header        Host $host;
+    proxy_set_header        X-Forwarded-Proto $scheme;
+  }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate and other details as follows...................................
+	...............................................................................
+	...............................................................................
+}
+}
+
+
+Test:
+
+sudo nginx -t
+sudo systemctl reload nginx
+
+9. Enable HTTPS (Let's Encrypt)
+
+Install Certbot:
+
+sudo apt install certbot python3-certbot-nginx -y
+
+Generate certificate:
+
+sudo certbot --nginx -d mobile.prowentech.com
+
+Verify:
+
+sudo certbot certificates
+
+10. Final Verification
+
+Gunicorn:
+
+sudo ss -tulpn | grep 8000
+
+Nginx:
+
+sudo ss -tulpn | grep 443
+
+Website:
+
+curl -I https://mobile.prowentech.com
+
+Expected:
+
+HTTP/1.1 200
+
+or your API response code (401 in your case).
+
+
+
+
+Now you’re ready to install and use Certbot. On Ubuntu Focal (20.04), you can use snap to install Certbot:
+
+$ sudo snap install --classic certbot
+$ sudo ln -s /snap/bin/certbot /usr/bin/certbot
+
+
+You can then issue one more command, certbot, to install the certificate:
+
+$ sudo certbot --nginx --rsa-key-size 4096 --no-redirect
+Saving debug log to /var/log/letsencrypt/letsencrypt.log
+...
+This creates a certificate with an RSA key size of 4096 bytes. The --no-redirect option tells certbot to not automatically apply configuration related to an automatic HTTP to HTTPS redirect. For illustration purposes, you’ll see how to add this yourself soon.
+
+Make sure that Nginx picks up those changes:
+
+$ sudo systemctl reload nginx
+
+
+Add
+return                    307 https://$host$request_uri;
+ in the nginx config first server block
+
+
+The added block tells the server to redirect the browser or client to the HTTPS version of any HTTP URL. You can verify that this configuration is valid:
+
+$ sudo service nginx configtest /etc/nginx/sites-available/supersecure
+ * Testing nginx configuration                                  [ OK ]
+Then, tell nginx to reload the configuration:
+
+$ sudo systemctl reload nginx
+
+
+
+</div>
+</div>
+</body>
+</html>
